@@ -1,0 +1,12 @@
+@font-face {
+    font-family: 'Arapey';
+    font-style: normal;
+    font-weight: 400;
+    src: local('Arapey'), url(/assets/ext/89fe1032d48348.woff) format('woff');
+}
+@font-face {
+    font-family: 'Arapey';
+    font-style: italic;
+    font-weight: 400;
+    src: local('Arapey'), url(/assets/ext/38946ccd60c24a.woff) format('woff');
+}
