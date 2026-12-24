@@ -160,14 +160,11 @@
     '.ndfb-areamark.ndfb-done{border-color:' + GREEN + '}' +
     '#ndfb-send{left:max(16px,env(safe-area-inset-left,0px));' +
     'bottom:calc(max(16px,env(safe-area-inset-bottom,0px)));background:' + INDIGO + ';display:none}' +
-    '.ndfb-marked{outline:2px dashed ' + PINK + ' !important;outline-offset:3px;position:relative}' +
-    '.ndfb-marked.ndfb-done{outline-color:' + GREEN + ' !important}' +
-    '.ndfb-marked::after{content:attr(data-ndfb);position:absolute;top:-11px;right:-8px;' +
-    'background:' + PINK + ';color:#fff;font-size:12px;font-weight:700;line-height:1;' +
-    'padding:4px 7px;border-radius:999px;z-index:5}' +
-    '.ndfb-marked.ndfb-done::after{background:' + GREEN + '}' +
-    '.ndfb-marked.ndfb-work{outline-color:' + AMBER + ' !important}' +
-    '.ndfb-marked.ndfb-work::after{background:' + AMBER + '}' +
+    '.ndfb-marked{outline:2px dashed ' + PINK + ' !important;outline-offset:3px}' +
+    '.ndfb-badge{position:absolute;transform:translate(-40%,-55%);background:' + PINK + ';' +
+    'color:#fff;border:none;border-radius:999px;font-size:13px;font-weight:700;line-height:1;' +
+    'padding:6px 10px;z-index:9998;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.3)}' +
+    '.ndfb-badge:hover{transform:translate(-40%,-55%) scale(1.15)}' +
     '@keyframes ndfbflash{0%,100%{background:transparent}30%{background:#fdeef5}}' +
     '.ndfb-flash{animation:ndfbflash 1.7s ease 2;outline:3px solid ' + PINK + ' !important;outline-offset:3px}' +
     '.ndfb-chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}' +
@@ -267,6 +264,25 @@
       m[i].classList.remove('ndfb-marked', 'ndfb-done', 'ndfb-work');
       m[i].removeAttribute('data-ndfb');
     }
+    var bs = document.querySelectorAll('.ndfb-badge');
+    for (var j = 0; j < bs.length; j++) bs[j].parentNode.removeChild(bs[j]);
+  }
+  function addBadge(target, count, areaNote) {
+    var r = target.getBoundingClientRect();
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ndfb-badge';
+    btn.innerHTML = '&#128172; ' + count;
+    btn.title = 'Open the comments here';
+    btn.style.top = (r.top + window.pageYOffset) + 'px';
+    btn.style.left = (r.right + window.pageXOffset - 4) + 'px';
+    btn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (areaNote) openThreadSheet([areaNote], null);
+      else openThreadSheet(notesForBlock(target), target);
+    });
+    document.body.appendChild(btn);
   }
   function findBlock(sig) {
     var blocks = document.querySelectorAll(SEL);
@@ -299,6 +315,7 @@
     for (var k in seen) {
       blocks[k].classList.add('ndfb-marked');
       blocks[k].setAttribute('data-ndfb', String(seen[k]));
+      addBadge(blocks[k], seen[k], null);
     }
     renderAreaMarks();
   }
@@ -334,8 +351,9 @@
           ev.stopPropagation();
           openThreadSheet([nn], null);
         });
+        document.body.appendChild(d);
+        addBadge(d, 1, nn);
       })(note);
-      document.body.appendChild(d);
     }
   }
   function flashEl(el) {
@@ -825,39 +843,7 @@
       var pg = g.order[o];
       html += '<div class="ndfb-pg">' + esc(g.byPage[pg][0].title) + '</div>';
       for (var j = 0; j < g.byPage[pg].length; j++) {
-        var n = g.byPage[pg][j];
-        var reps = repliesFor(n.id);
-        var st = statusFor(n.id);
-        html += '<div class="ndfb-item" data-note="' + n.id + '">' +
-          (!SHARED ? '<button type="button" class="ndfb-del" data-id="' + n.id + '">&#10005;</button>' : '') +
-          '<b>' + typeLabel(n.type) + '</b>' +
-          (SHARED ? '<span class="ndfb-st ndfb-st-' + st + '">' +
-            (st === 'working' ? 'Working' : st === 'done' ? 'Done' : 'Open') + '</span>' : '') +
-          (SHARED && n.author ? ' &middot; ' + esc(n.author) : '') +
-          (n.anchor ? ' &middot; under &ldquo;' + esc(n.anchor) + '&rdquo;' : '') +
-          '<br>' + esc(n.text).replace(/\n/g, '<br>');
-        for (var r = 0; r < reps.length; r++) {
-          html += '<div class="ndfb-reply"><b>' + esc(reps[r].author || 'Reply') +
-            ':</b> ' + esc(reps[r].text).replace(/\n/g, '<br>') + '</div>';
-        }
-        html += '<div class="ndfb-acts">';
-        if (n.type !== 'site') {
-          html += '<button type="button" class="ndfb-act" data-go="' + n.id + '">Go to spot &rarr;</button>';
-        }
-        if (SHARED) {
-          html += '<button type="button" class="ndfb-act" data-reply="' + n.id + '">Reply</button>';
-          if (st !== 'working') html += '<button type="button" class="ndfb-act" data-st="working" data-id="' + n.id + '">Working</button>';
-          if (st !== 'done') html += '<button type="button" class="ndfb-act" data-st="done" data-id="' + n.id + '">Done</button>';
-          if (st === 'done') html += '<button type="button" class="ndfb-act" data-st="open" data-id="' + n.id + '">Reopen</button>';
-        }
-        html += '</div>';
-        if (SHARED) {
-          html += '<div class="ndfb-rbox" id="ndfb-rbox-' + n.id + '" hidden>' +
-            '<textarea placeholder="Write a reply&hellip;"></textarea>' +
-            '<div class="ndfb-row"><button type="button" class="ndfb-btn ndfb-btn-p" ' +
-            'data-rsend="' + n.id + '">Send reply</button></div></div>';
-        }
-        html += '</div>';
+        html += noteItemHtml(g.byPage[pg][j]);
       }
     }
     html += '<div class="ndfb-row">' +
@@ -876,16 +862,7 @@
       '</div>';
     sheet.innerHTML = html;
 
-    var dels = sheet.querySelectorAll('.ndfb-del');
-    for (var d = 0; d < dels.length; d++) {
-      dels[d].addEventListener('click', function (ev) {
-        var id = ev.currentTarget.getAttribute('data-id');
-        notes = notes.filter(function (x) { return x.id !== id; });
-        lsSet(LS_NOTES, notes);
-        refreshSend(); applyMarks();
-        if (notes.length) openReviewSheet(); else closeSheet();
-      });
-    }
+    sheetRefresh = openReviewSheet;
     var chips = sheet.querySelectorAll('[data-filter]');
     for (var ch = 0; ch < chips.length; ch++) {
       chips[ch].addEventListener('click', function (ev) {
@@ -893,48 +870,7 @@
         openReviewSheet();
       });
     }
-    function noteById(id) {
-      var allN = activeNotes();
-      for (var q = 0; q < allN.length; q++) if (allN[q].id === id) return allN[q];
-      return null;
-    }
-    var gos = sheet.querySelectorAll('[data-go]');
-    for (var gi = 0; gi < gos.length; gi++) {
-      gos[gi].addEventListener('click', function (ev) {
-        var n = noteById(ev.currentTarget.getAttribute('data-go'));
-        if (n) jumpTo(n);
-      });
-    }
-    var sts = sheet.querySelectorAll('[data-st]');
-    for (var si = 0; si < sts.length; si++) {
-      sts[si].addEventListener('click', function (ev) {
-        setStatus(ev.currentTarget.getAttribute('data-id'),
-          ev.currentTarget.getAttribute('data-st'));
-      });
-    }
-    var rbtns = sheet.querySelectorAll('[data-reply]');
-    for (var b = 0; b < rbtns.length; b++) {
-      rbtns[b].addEventListener('click', function (ev) {
-        var id = ev.currentTarget.getAttribute('data-reply');
-        var box = document.getElementById('ndfb-rbox-' + id);
-        if (box) { box.hidden = !box.hidden; if (!box.hidden) box.querySelector('textarea').focus(); }
-      });
-    }
-    var rsends = sheet.querySelectorAll('[data-rsend]');
-    for (var s = 0; s < rsends.length; s++) {
-      rsends[s].addEventListener('click', function (ev) {
-        var id = ev.currentTarget.getAttribute('data-rsend');
-        var box = document.getElementById('ndfb-rbox-' + id);
-        var text = box ? norm(box.querySelector('textarea').value) : '';
-        if (!text) return;
-        var author = getAuthor();
-        var rep = { kind: 'reply', id: newId(), noteId: id, author: author || 'Reply', text: text, ts: stamp() };
-        (shared.replies[id] = shared.replies[id] || []).push(rep);
-        postEv(rep);
-        applyMarks();
-        openReviewSheet();
-      });
-    }
+    wireNoteActions();
     document.getElementById('ndfb-wa').addEventListener('click', function () {
       var msg = composeMessage();
       var url = 'https://wa.me/?text=' + encodeURIComponent(msg);
@@ -980,7 +916,7 @@
   var rzT = null;
   window.addEventListener('resize', function () {
     clearTimeout(rzT);
-    rzT = setTimeout(renderAreaMarks, 400);
+    rzT = setTimeout(applyMarks, 400);
   });
   window.addEventListener('load', function () { applyMarks(); });
 
