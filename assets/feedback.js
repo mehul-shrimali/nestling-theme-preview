@@ -1,6 +1,9 @@
-/* Nestling preview feedback layer — preview-only, no accounts, no servers.
-   Notes live in the reviewer's browser (localStorage) and are handed off
-   as one consolidated WhatsApp message or copied text. */
+/* Nestling preview feedback layer v2 — preview-only, no vendors, no cards.
+   Device mode (ENDPOINT empty): notes live in this browser's localStorage and are
+   handed off as one WhatsApp message / copied text.
+   Shared mode (ENDPOINT set to a Google Apps Script /exec URL): every note and
+   reply is stored in a Google Sheet, everyone with the link sees the same
+   comments, replies show under each note, and answered sections turn green. */
 (function () {
   'use strict';
 
@@ -8,24 +11,35 @@
     location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if (!HOST_OK) return;
 
-  var LS_KEY = 'nestling_feedback_v1';
+  var ENDPOINT = ''; /* Apps Script web-app /exec URL; empty = device-only mode */
+  var SHARED = !!ENDPOINT;
+
+  var LS_NOTES = 'nestling_feedback_v1';
+  var LS_OUTBOX = 'nestling_feedback_outbox';
+  var LS_AUTHOR = 'nestling_feedback_author';
   var SEL = 'p, h1, h2, h3, h4, h5, li, blockquote, td, img';
   var EXCLUDE = '.site-nav, .footer, nav, #ndfb-root';
-  var PINK = '#f0629e', INDIGO = '#4a5092';
+  var PINK = '#f0629e', INDIGO = '#4a5092', TEAL = '#33bfc9', GREEN = '#3a9d6e';
 
   /* ---------- storage ---------- */
-  function load() {
-    try { return JSON.parse(localStorage.getItem(LS_KEY) || '[]'); }
-    catch (e) { return []; }
+  function lsGet(k) {
+    try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch (e) { return []; }
   }
-  function save(notes) {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(notes)); } catch (e) {}
+  function lsSet(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
   }
-  var notes = load();
+  var notes = lsGet(LS_NOTES);      /* device-mode notes */
+  var outbox = lsGet(LS_OUTBOX);    /* shared-mode events waiting to post */
+  var shared = { notes: [], replies: {} }; /* fetched shared state */
+  function getAuthor() {
+    try { return localStorage.getItem(LS_AUTHOR) || ''; } catch (e) { return ''; }
+  }
+  function setAuthor(n) { try { localStorage.setItem(LS_AUTHOR, n); } catch (e) {} }
 
   /* ---------- helpers ---------- */
   function norm(t) { return (t || '').replace(/\s+/g, ' ').trim(); }
   function snip(t, n) { t = norm(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
+  function esc(t) { return (t || '').replace(/</g, '&lt;'); }
   function blockText(el) {
     if (el.tagName === 'IMG') {
       var src = (el.getAttribute('src') || '').split('/').pop();
@@ -51,6 +65,69 @@
   function pageTitle() {
     return norm((document.title || pagePath()).replace(/\s*\|.*$/, ''));
   }
+  function newId() { return Date.now() + '' + Math.floor(Math.random() * 999); }
+  function stamp() { return new Date().toISOString().slice(0, 16).replace('T', ' '); }
+  function activeNotes() {
+    if (!SHARED) return notes;
+    var pend = [];
+    for (var i = 0; i < outbox.length; i++) {
+      if (outbox[i].kind === 'note') pend.push(outbox[i]);
+    }
+    return shared.notes.concat(pend);
+  }
+  function repliesFor(id) { return shared.replies[id] || []; }
+
+  /* ---------- networking (shared mode) ---------- */
+  function postEv(ev) {
+    if (!SHARED) return;
+    try {
+      fetch(ENDPOINT, {
+        method: 'POST', mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify(ev)
+      }).catch(function () { queue(ev); });
+    } catch (e) { queue(ev); }
+  }
+  function queue(ev) {
+    if (outbox.indexOf(ev) === -1) outbox.push(ev);
+    lsSet(LS_OUTBOX, outbox);
+  }
+  function flushOutbox() {
+    if (!SHARED || !outbox.length) return;
+    var pend = outbox.slice();
+    outbox = [];
+    lsSet(LS_OUTBOX, outbox);
+    for (var i = 0; i < pend.length; i++) postEv(pend[i]);
+  }
+  function fetchShared(done) {
+    if (!SHARED) { done(); return; }
+    var cb = 'ndfbCb' + Math.floor(Math.random() * 99999);
+    var t = setTimeout(function () { cleanup(); done(); }, 8000);
+    function cleanup() {
+      clearTimeout(t);
+      try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+      if (s.parentNode) s.parentNode.removeChild(s);
+    }
+    window[cb] = function (data) {
+      try {
+        var evs = (data && data.events) || [];
+        shared.notes = []; shared.replies = {};
+        for (var i = 0; i < evs.length; i++) {
+          var ev = evs[i];
+          if (ev.kind === 'note') shared.notes.push(ev);
+          else if (ev.kind === 'reply' && ev.noteId) {
+            (shared.replies[ev.noteId] = shared.replies[ev.noteId] || []).push(ev);
+          }
+        }
+      } catch (e) {}
+      cleanup(); done();
+    };
+    var s = document.createElement('script');
+    s.src = ENDPOINT + (ENDPOINT.indexOf('?') > -1 ? '&' : '?') +
+      'callback=' + cb + '&_=' + Date.now();
+    s.onerror = function () { cleanup(); done(); };
+    document.head.appendChild(s);
+  }
 
   /* ---------- styles ---------- */
   var css = '' +
@@ -61,15 +138,18 @@
     '#ndfb-toggle{right:max(16px,env(safe-area-inset-right,0px));' +
     'bottom:calc(max(16px,env(safe-area-inset-bottom,0px)));background:' + PINK + '}' +
     '#ndfb-toggle.ndfb-on{background:' + INDIGO + '}' +
+    '#ndfb-page{right:max(16px,env(safe-area-inset-right,0px));' +
+    'bottom:calc(max(16px,env(safe-area-inset-bottom,0px)) + 58px);background:' + TEAL + ';display:none}' +
     '#ndfb-send{left:max(16px,env(safe-area-inset-left,0px));' +
     'bottom:calc(max(16px,env(safe-area-inset-bottom,0px)));background:' + INDIGO + ';display:none}' +
     '.ndfb-marked{outline:2px dashed ' + PINK + ' !important;outline-offset:3px;position:relative}' +
+    '.ndfb-marked.ndfb-done{outline-color:' + GREEN + ' !important}' +
     '.ndfb-marked::after{content:attr(data-ndfb);position:absolute;top:-11px;right:-8px;' +
     'background:' + PINK + ';color:#fff;font-size:12px;font-weight:700;line-height:1;' +
     'padding:4px 7px;border-radius:999px;z-index:5}' +
-    'body.ndfb-mode p:not(.ndfb-x),body.ndfb-mode li:not(.ndfb-x),' +
-    'body.ndfb-mode h1,body.ndfb-mode h2,body.ndfb-mode h3,body.ndfb-mode h4,' +
-    'body.ndfb-mode img,body.ndfb-mode blockquote{cursor:pointer}' +
+    '.ndfb-marked.ndfb-done::after{background:' + GREEN + '}' +
+    'body.ndfb-mode p,body.ndfb-mode li,body.ndfb-mode h1,body.ndfb-mode h2,' +
+    'body.ndfb-mode h3,body.ndfb-mode h4,body.ndfb-mode img,body.ndfb-mode blockquote{cursor:pointer}' +
     '#ndfb-toast{position:fixed;z-index:99995;top:max(16px,env(safe-area-inset-top,0px));' +
     'left:50%;transform:translateX(-50%);background:' + INDIGO + ';color:#fff;' +
     'padding:10px 16px;border-radius:10px;font-size:14px;max-width:88vw;text-align:center;' +
@@ -88,6 +168,8 @@
     '.ndfb-tab.ndfb-sel{background:' + INDIGO + ';color:#fff}' +
     '#ndfb-text{width:100%;box-sizing:border-box;min-height:96px;border:1.5px solid #c9cce4;' +
     'border-radius:10px;padding:10px;font:inherit;font-size:15px}' +
+    '#ndfb-name{width:100%;box-sizing:border-box;border:1.5px solid #c9cce4;border-radius:10px;' +
+    'padding:10px;font:inherit;font-size:15px;margin-bottom:10px}' +
     '.ndfb-row{display:flex;gap:10px;margin-top:12px}' +
     '.ndfb-btn{flex:1;border:none;border-radius:10px;padding:12px;font-weight:700;' +
     'font-size:15px;cursor:pointer}' +
@@ -96,6 +178,14 @@
     '.ndfb-item{border:1px solid #e3e5f0;border-radius:10px;padding:10px 12px;margin:8px 0;' +
     'font-size:14px;position:relative}' +
     '.ndfb-item b{color:' + INDIGO + '}' +
+    '.ndfb-reply{background:#f1faf5;border-left:3px solid ' + GREEN + ';border-radius:6px;' +
+    'padding:8px 10px;margin-top:8px;font-size:13px}' +
+    '.ndfb-reply b{color:' + GREEN + '}' +
+    '.ndfb-rbtn{border:none;background:none;color:' + INDIGO + ';font-weight:600;' +
+    'font-size:13px;cursor:pointer;padding:6px 0 0;text-decoration:underline}' +
+    '.ndfb-rbox{margin-top:8px}' +
+    '.ndfb-rbox textarea{width:100%;box-sizing:border-box;min-height:64px;' +
+    'border:1.5px solid #c9cce4;border-radius:8px;padding:8px;font:inherit;font-size:14px}' +
     '.ndfb-del{position:absolute;top:6px;right:8px;border:none;background:none;' +
     'color:#b55;font-size:16px;cursor:pointer;padding:4px}' +
     '.ndfb-pg{margin:14px 0 4px;font-weight:700;color:' + PINK + ';font-size:14px}' +
@@ -110,10 +200,12 @@
   root.id = 'ndfb-root';
   root.innerHTML =
     '<button class="ndfb-pill" id="ndfb-toggle" type="button">&#9999;&#65039; Give feedback</button>' +
+    '<button class="ndfb-pill" id="ndfb-page" type="button">&#128172; Overall note</button>' +
     '<button class="ndfb-pill" id="ndfb-send" type="button"></button>';
   document.body.appendChild(root);
 
   var btnToggle = document.getElementById('ndfb-toggle');
+  var btnPage = document.getElementById('ndfb-page');
   var btnSend = document.getElementById('ndfb-send');
   var mode = false;
 
@@ -128,39 +220,45 @@
   }
 
   function refreshSend() {
-    btnSend.style.display = notes.length ? 'block' : 'none';
-    btnSend.innerHTML = '&#128232; Send notes (' + notes.length + ')';
+    var n = activeNotes().length;
+    btnSend.style.display = n ? 'block' : 'none';
+    btnSend.innerHTML = (SHARED ? '&#128172; Comments (' : '&#128232; Send notes (') + n + ')';
   }
 
   /* ---------- marking ---------- */
   function clearMarks() {
     var m = document.querySelectorAll('.ndfb-marked');
     for (var i = 0; i < m.length; i++) {
-      m[i].classList.remove('ndfb-marked');
+      m[i].classList.remove('ndfb-marked', 'ndfb-done');
       m[i].removeAttribute('data-ndfb');
     }
   }
-  function markEl(el) {
+  function markEl(el, done) {
     var c = (parseInt(el.getAttribute('data-ndfb') || '0', 10) || 0) + 1;
     el.classList.add('ndfb-marked');
+    if (done && c === 1) el.classList.add('ndfb-done');
+    if (!done) el.classList.remove('ndfb-done');
     el.setAttribute('data-ndfb', String(c));
   }
   function applyMarks() {
     clearMarks();
     var here = pagePath();
+    var all = activeNotes();
     var blocks = document.querySelectorAll(SEL);
-    for (var n = 0; n < notes.length; n++) {
-      if (notes[n].page !== here) continue;
-      var sig = notes[n].osig;
+    for (var n = 0; n < all.length; n++) {
+      if (all[n].page !== here) continue;
+      var sig = all[n].osig;
+      if (!sig) continue;
+      var done = repliesFor(all[n].id).length > 0;
       for (var i = 0; i < blocks.length; i++) {
         var el = blocks[i];
         if (el.closest(EXCLUDE)) continue;
-        if (norm(blockText(el)).slice(0, 80) === sig) { markEl(el); break; }
+        if (norm(blockText(el)).slice(0, 80) === sig) { markEl(el, done); break; }
       }
     }
   }
 
-  /* ---------- note sheet ---------- */
+  /* ---------- sheets ---------- */
   var back = null, sheet = null;
   function closeSheet() {
     if (back) back.remove(); back = null;
@@ -175,6 +273,29 @@
     sheet.id = 'ndfb-sheet';
     root.appendChild(sheet);
   }
+  function nameFieldHtml() {
+    if (!SHARED || getAuthor()) return '';
+    return '<input id="ndfb-name" type="text" placeholder="Your name (so we know who wrote this)">';
+  }
+  function takeName() {
+    var inp = document.getElementById('ndfb-name');
+    if (!inp) return getAuthor();
+    var v = norm(inp.value);
+    if (v) setAuthor(v);
+    return v || getAuthor();
+  }
+
+  function saveNote(note) {
+    if (SHARED) {
+      note.kind = 'note';
+      shared.notes.push(note);
+      postEv(note);
+    } else {
+      notes.push(note);
+      lsSet(LS_NOTES, notes);
+    }
+    refreshSend();
+  }
 
   function openNoteSheet(el) {
     closeSheet();
@@ -184,11 +305,12 @@
     var kind = 'comment';
     sheet.innerHTML =
       '<h3>Your note on this part</h3>' +
-      '<div class="ndfb-quote">&ldquo;' + snip(original, 160).replace(/</g, '&lt;') + '&rdquo;</div>' +
+      '<div class="ndfb-quote">&ldquo;' + esc(snip(original, 160)) + '&rdquo;</div>' +
       '<div class="ndfb-tabs">' +
       '<button type="button" class="ndfb-tab ndfb-sel" id="ndfb-tc">&#128172; Comment</button>' +
       (isImg ? '' : '<button type="button" class="ndfb-tab" id="ndfb-tr">&#9997;&#65039; Rewrite this text</button>') +
       '</div>' +
+      nameFieldHtml() +
       '<textarea id="ndfb-text" placeholder="Type what you want changed here&hellip;"></textarea>' +
       '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
@@ -215,45 +337,109 @@
       var text = ta.value.trim();
       if (!text) { ta.focus(); return; }
       if (kind === 'rewrite' && norm(text) === norm(original)) { ta.focus(); return; }
-      notes.push({
-        id: Date.now() + '' + Math.floor(Math.random() * 999),
-        page: pagePath(),
-        title: pageTitle(),
+      saveNote({
+        id: newId(), page: pagePath(), title: pageTitle(),
         anchor: nearestHeading(el),
         osig: norm(original).slice(0, 80),
         original: snip(original, 220),
-        type: kind,
-        text: text,
-        ts: new Date().toISOString().slice(0, 16).replace('T', ' ')
+        type: kind, text: text, author: takeName(), ts: stamp()
       });
-      save(notes);
-      markEl(el);
-      refreshSend();
+      markEl(el, false);
       closeSheet();
       toast('Saved ✓ — it’s marked in pink. Keep going, send all notes when done.');
     });
     setTimeout(function () { ta.focus(); }, 60);
   }
 
+  function openOverallSheet() {
+    closeSheet();
+    openBack();
+    var scope = 'page';
+    sheet.innerHTML =
+      '<h3>Overall note</h3>' +
+      '<div class="ndfb-tabs">' +
+      '<button type="button" class="ndfb-tab ndfb-sel" id="ndfb-sp">This page</button>' +
+      '<button type="button" class="ndfb-tab" id="ndfb-ss">Whole website</button>' +
+      '</div>' +
+      nameFieldHtml() +
+      '<textarea id="ndfb-text" placeholder="Layout, colours, look and feel, anything about this page as a whole&hellip;"></textarea>' +
+      '<div class="ndfb-row">' +
+      '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
+      '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
+      '</div>';
+    var ta = document.getElementById('ndfb-text');
+    var sp = document.getElementById('ndfb-sp');
+    var ss = document.getElementById('ndfb-ss');
+    sp.addEventListener('click', function () {
+      scope = 'page';
+      sp.classList.add('ndfb-sel'); ss.classList.remove('ndfb-sel');
+      ta.placeholder = 'Layout, colours, look and feel, anything about this page as a whole…';
+      ta.focus();
+    });
+    ss.addEventListener('click', function () {
+      scope = 'site';
+      ss.classList.add('ndfb-sel'); sp.classList.remove('ndfb-sel');
+      ta.placeholder = 'About the whole website: theme, colours, fonts, feel, anything…';
+      ta.focus();
+    });
+    document.getElementById('ndfb-cancel').addEventListener('click', closeSheet);
+    document.getElementById('ndfb-save').addEventListener('click', function () {
+      var text = ta.value.trim();
+      if (!text) { ta.focus(); return; }
+      saveNote({
+        id: newId(),
+        page: scope === 'site' ? '__site__' : pagePath(),
+        title: scope === 'site' ? 'Whole website' : pageTitle(),
+        anchor: '', osig: '', original: '',
+        type: scope === 'site' ? 'site' : 'page',
+        text: text, author: takeName(), ts: stamp()
+      });
+      closeSheet();
+      toast('Saved ✓ — added as an overall note.');
+    });
+    setTimeout(function () { ta.focus(); }, 60);
+  }
+
   /* ---------- review & send sheet ---------- */
+  function typeLabel(t) {
+    return t === 'rewrite' ? 'Rewrite' : t === 'page' ? 'Page overall' :
+      t === 'site' ? 'Whole website' : 'Comment';
+  }
+  function groupNotes(list) {
+    var byPage = {}, order = [];
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i].page;
+      if (!byPage[p]) { byPage[p] = []; order.push(p); }
+      byPage[p].push(list[i]);
+    }
+    order = order.filter(function (p) { return p !== '__site__'; });
+    if (byPage['__site__']) order.unshift('__site__');
+    return { byPage: byPage, order: order };
+  }
   function composeMessage() {
+    var mine = activeNotes();
+    if (SHARED && getAuthor()) {
+      var me = getAuthor();
+      mine = mine.filter(function (n) { return !n.author || n.author === me; });
+    }
     var lines = ['Nestling website feedback — ' +
       new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })];
-    var byPage = {};
-    for (var i = 0; i < notes.length; i++) {
-      (byPage[notes[i].page] = byPage[notes[i].page] || []).push(notes[i]);
-    }
-    for (var pg in byPage) {
+    var g = groupNotes(mine);
+    for (var o = 0; o < g.order.length; o++) {
+      var pg = g.order[o];
       lines.push('');
-      lines.push('—— ' + byPage[pg][0].title);
+      lines.push('—— ' + g.byPage[pg][0].title);
       var k = 0;
-      for (var j = 0; j < byPage[pg].length; j++) {
-        var n = byPage[pg][j]; k++;
+      for (var j = 0; j < g.byPage[pg].length; j++) {
+        var n = g.byPage[pg][j]; k++;
         var at = n.anchor ? ' (under “' + n.anchor + '”)' : '';
         if (n.type === 'rewrite') {
           lines.push(k + ') REWRITE' + at);
           lines.push('   from: “' + snip(n.original, 120) + '”');
           lines.push('   to: ' + n.text);
+        } else if (n.type === 'page' || n.type === 'site') {
+          lines.push(k + ') OVERALL');
+          lines.push('   note: ' + n.text);
         } else {
           lines.push(k + ') COMMENT' + at);
           lines.push('   on: “' + snip(n.original, 100) + '”');
@@ -283,38 +469,82 @@
   function openReviewSheet() {
     closeSheet();
     openBack();
-    var html = '<h3>Your notes (' + notes.length + ')</h3>';
-    var byPage = {};
-    for (var i = 0; i < notes.length; i++) {
-      (byPage[notes[i].page] = byPage[notes[i].page] || []).push(notes[i]);
-    }
-    for (var pg in byPage) {
-      html += '<div class="ndfb-pg">' + byPage[pg][0].title.replace(/</g, '&lt;') + '</div>';
-      for (var j = 0; j < byPage[pg].length; j++) {
-        var n = byPage[pg][j];
-        html += '<div class="ndfb-item">' +
-          '<button type="button" class="ndfb-del" data-id="' + n.id + '">&#10005;</button>' +
-          '<b>' + (n.type === 'rewrite' ? 'Rewrite' : 'Comment') + '</b>' +
-          (n.anchor ? ' &middot; under &ldquo;' + n.anchor.replace(/</g, '&lt;') + '&rdquo;' : '') +
-          '<br>' + n.text.replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</div>';
+    var all = activeNotes();
+    var html = '<h3>' + (SHARED ? 'Comments' : 'Your notes') + ' (' + all.length + ')</h3>';
+    var g = groupNotes(all);
+    for (var o = 0; o < g.order.length; o++) {
+      var pg = g.order[o];
+      html += '<div class="ndfb-pg">' + esc(g.byPage[pg][0].title) + '</div>';
+      for (var j = 0; j < g.byPage[pg].length; j++) {
+        var n = g.byPage[pg][j];
+        var reps = repliesFor(n.id);
+        html += '<div class="ndfb-item" data-note="' + n.id + '">' +
+          (!SHARED ? '<button type="button" class="ndfb-del" data-id="' + n.id + '">&#10005;</button>' : '') +
+          '<b>' + typeLabel(n.type) + '</b>' +
+          (SHARED && n.author ? ' &middot; ' + esc(n.author) : '') +
+          (n.anchor ? ' &middot; under &ldquo;' + esc(n.anchor) + '&rdquo;' : '') +
+          '<br>' + esc(n.text).replace(/\n/g, '<br>');
+        for (var r = 0; r < reps.length; r++) {
+          html += '<div class="ndfb-reply"><b>' + esc(reps[r].author || 'Reply') +
+            ':</b> ' + esc(reps[r].text).replace(/\n/g, '<br>') + '</div>';
+        }
+        if (SHARED) {
+          html += '<button type="button" class="ndfb-rbtn" data-reply="' + n.id + '">Reply</button>' +
+            '<div class="ndfb-rbox" id="ndfb-rbox-' + n.id + '" hidden>' +
+            '<textarea placeholder="Write a reply&hellip;"></textarea>' +
+            '<div class="ndfb-row"><button type="button" class="ndfb-btn ndfb-btn-p" ' +
+            'data-rsend="' + n.id + '">Send reply</button></div></div>';
+        }
+        html += '</div>';
       }
     }
     html += '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-copy">Copy all</button>' +
       '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-wa">Send on WhatsApp</button>' +
-      '</div>' +
-      '<div class="ndfb-row">' +
-      '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-clear">Clear all notes</button>' +
-      '</div>' +
-      '<div class="ndfb-hint">WhatsApp opens with everything typed out &mdash; just pick the chat and press send.</div>';
+      '</div>';
+    if (!SHARED) {
+      html += '<div class="ndfb-row">' +
+        '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-clear">Clear all notes</button>' +
+        '</div>';
+    }
+    html += '<div class="ndfb-hint">' +
+      (SHARED ? 'Comments are saved with the preview; everyone with the link sees them. ' +
+        'WhatsApp is just to tell Mehul a batch is ready.' :
+        'WhatsApp opens with everything typed out &mdash; just pick the chat and press send.') +
+      '</div>';
     sheet.innerHTML = html;
+
     var dels = sheet.querySelectorAll('.ndfb-del');
     for (var d = 0; d < dels.length; d++) {
       dels[d].addEventListener('click', function (ev) {
         var id = ev.currentTarget.getAttribute('data-id');
         notes = notes.filter(function (x) { return x.id !== id; });
-        save(notes); refreshSend(); applyMarks();
+        lsSet(LS_NOTES, notes);
+        refreshSend(); applyMarks();
         if (notes.length) openReviewSheet(); else closeSheet();
+      });
+    }
+    var rbtns = sheet.querySelectorAll('.ndfb-rbtn');
+    for (var b = 0; b < rbtns.length; b++) {
+      rbtns[b].addEventListener('click', function (ev) {
+        var id = ev.currentTarget.getAttribute('data-reply');
+        var box = document.getElementById('ndfb-rbox-' + id);
+        if (box) { box.hidden = !box.hidden; if (!box.hidden) box.querySelector('textarea').focus(); }
+      });
+    }
+    var rsends = sheet.querySelectorAll('[data-rsend]');
+    for (var s = 0; s < rsends.length; s++) {
+      rsends[s].addEventListener('click', function (ev) {
+        var id = ev.currentTarget.getAttribute('data-rsend');
+        var box = document.getElementById('ndfb-rbox-' + id);
+        var text = box ? norm(box.querySelector('textarea').value) : '';
+        if (!text) return;
+        var author = getAuthor();
+        var rep = { kind: 'reply', id: newId(), noteId: id, author: author || 'Reply', text: text, ts: stamp() };
+        (shared.replies[id] = shared.replies[id] || []).push(rep);
+        postEv(rep);
+        applyMarks();
+        openReviewSheet();
       });
     }
     document.getElementById('ndfb-wa').addEventListener('click', function () {
@@ -331,13 +561,15 @@
         toast('Copied ✓ — paste it in WhatsApp or anywhere.');
       });
     });
-    document.getElementById('ndfb-clear').addEventListener('click', function () {
+    var clearBtn = document.getElementById('ndfb-clear');
+    if (clearBtn) clearBtn.addEventListener('click', function () {
       if (!sheet.getAttribute('data-confirm')) {
         sheet.setAttribute('data-confirm', '1');
-        document.getElementById('ndfb-clear').textContent = 'Tap again to clear everything';
+        clearBtn.textContent = 'Tap again to clear everything';
         return;
       }
-      notes = []; save(notes); refreshSend(); applyMarks(); closeSheet();
+      notes = []; lsSet(LS_NOTES, notes);
+      refreshSend(); applyMarks(); closeSheet();
     });
   }
 
@@ -347,10 +579,12 @@
     document.body.classList.toggle('ndfb-mode', mode);
     btnToggle.classList.toggle('ndfb-on', mode);
     btnToggle.innerHTML = mode ? '&#10003; Done' : '&#9999;&#65039; Give feedback';
-    if (mode) toast('Tap any paragraph, heading or photo to add your note.');
+    btnPage.style.display = mode ? 'block' : 'none';
+    if (mode) toast('Tap any paragraph, heading or photo — or use “Overall note” for the whole page or website.');
     else closeSheet();
   });
 
+  btnPage.addEventListener('click', openOverallSheet);
   btnSend.addEventListener('click', openReviewSheet);
 
   document.addEventListener('click', function (e) {
@@ -365,7 +599,13 @@
   }, true);
 
   /* ---------- init ---------- */
-  function init() { applyMarks(); refreshSend(); }
+  function init() {
+    fetchShared(function () {
+      applyMarks();
+      refreshSend();
+      flushOutbox();
+    });
+  }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else init();
