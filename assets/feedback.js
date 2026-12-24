@@ -15,7 +15,7 @@
   var SHARED = !!ENDPOINT;
 
   var LS_NOTES = 'nestling_feedback_v1';
-  var LS_OUTBOX = 'nestling_feedback_outbox';
+  var LS_PENDING = 'nestling_feedback_pending';
   var LS_AUTHOR = 'nestling_feedback_author';
   var SEL = 'p, h1, h2, h3, h4, h5, li, blockquote, td, img';
   var EXCLUDE = '.site-nav, .footer, nav, #ndfb-root';
@@ -29,7 +29,7 @@
     try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
   }
   var notes = lsGet(LS_NOTES);      /* device-mode notes */
-  var outbox = lsGet(LS_OUTBOX);    /* shared-mode events waiting to post */
+  var pending = lsGet(LS_PENDING);  /* events posted but not yet seen in the server feed */
   var shared = { notes: [], replies: {}, statuses: {}, files: {} }; /* fetched shared state */
   function getAuthor() {
     try { return localStorage.getItem(LS_AUTHOR) || ''; } catch (e) { return ''; }
@@ -68,12 +68,7 @@
   function newId() { return Date.now() + '' + Math.floor(Math.random() * 999); }
   function stamp() { return new Date().toISOString().slice(0, 16).replace('T', ' '); }
   function activeNotes() {
-    if (!SHARED) return notes;
-    var pend = [];
-    for (var i = 0; i < outbox.length; i++) {
-      if (outbox[i].kind === 'note') pend.push(outbox[i]);
-    }
-    return shared.notes.concat(pend);
+    return SHARED ? shared.notes : notes;
   }
   function repliesFor(id) { return shared.replies[id] || []; }
   function statusFor(id) {
@@ -83,27 +78,31 @@
     return s;
   }
 
-  /* ---------- networking (shared mode) ---------- */
-  function postEv(ev) {
-    if (!SHARED) return;
+  /* ---------- networking (shared mode) ----------
+     Writes are at-least-once: every event (except raw file payloads) is kept in
+     a persistent pending list and re-sent until its id shows up in the server
+     feed. The feed merge below unions pending events in, so an optimistic
+     comment can never vanish because a refresh beat the server write. */
+  function sendRaw(ev) {
     try {
-      fetch(ENDPOINT, {
+      return fetch(ENDPOINT, {
         method: 'POST', mode: 'no-cors',
         headers: { 'Content-Type': 'text/plain' },
         body: JSON.stringify(ev)
-      }).catch(function () { queue(ev); });
-    } catch (e) { queue(ev); }
+      }).catch(function () {});
+    } catch (e) { return null; }
   }
-  function queue(ev) {
-    if (outbox.indexOf(ev) === -1) outbox.push(ev);
-    lsSet(LS_OUTBOX, outbox);
+  function postEv(ev) {
+    if (!SHARED) return;
+    if (ev.kind !== 'file') {
+      pending.push(ev);
+      if (pending.length > 200) pending = pending.slice(-200);
+      lsSet(LS_PENDING, pending);
+    }
+    sendRaw(ev);
   }
-  function flushOutbox() {
-    if (!SHARED || !outbox.length) return;
-    var pend = outbox.slice();
-    outbox = [];
-    lsSet(LS_OUTBOX, outbox);
-    for (var i = 0; i < pend.length; i++) postEv(pend[i]);
+  function repostPending() {
+    for (var i = 0; i < pending.length; i++) sendRaw(pending[i]);
   }
   function fetchShared(done) {
     if (!SHARED) { done(); return; }
@@ -118,8 +117,14 @@
       try {
         var evs = (data && data.events) || [];
         shared.notes = []; shared.replies = {}; shared.statuses = {}; shared.files = {};
+        var ids = {};
         for (var i = 0; i < evs.length; i++) {
           var ev = evs[i];
+          if (!ev || typeof ev !== 'object') continue;
+          if (ev.kind !== 'status' && ev.id) {
+            if (ids[ev.id]) continue; /* duplicate row (retried post) */
+            ids[ev.id] = 1;
+          } else if (ev.id) ids[ev.id] = 1;
           if (ev.kind === 'note') shared.notes.push(ev);
           else if (ev.kind === 'reply' && ev.noteId) {
             (shared.replies[ev.noteId] = shared.replies[ev.noteId] || []).push(ev);
@@ -129,6 +134,19 @@
             shared.files[ev.id] = ev;
           }
         }
+        /* prune confirmed events, merge the rest back in, and retry them */
+        pending = pending.filter(function (p) { return p.id && !ids[p.id]; });
+        lsSet(LS_PENDING, pending);
+        for (var pi = 0; pi < pending.length; pi++) {
+          var p = pending[pi];
+          if (p.kind === 'note') shared.notes.push(p);
+          else if (p.kind === 'reply' && p.noteId) {
+            (shared.replies[p.noteId] = shared.replies[p.noteId] || []).push(p);
+          } else if (p.kind === 'status' && p.noteId) {
+            shared.statuses[p.noteId] = p.status || 'open';
+          }
+        }
+        repostPending();
       } catch (e) {}
       cleanup(); done();
     };
@@ -225,11 +243,11 @@
     '.ndfb-attrow{display:flex;gap:8px;margin-top:10px}' +
     '.ndfb-attbtn{border:1.5px solid #c9cce4;background:#fff;color:' + INDIGO + ';' +
     'border-radius:8px;padding:8px 10px;font-size:13px;font-weight:600;cursor:pointer}' +
-    '#ndfb-linkrow{display:flex;gap:8px;margin-top:8px}' +
-    '#ndfb-linkrow[hidden]{display:none}' +
-    '#ndfb-linkin{flex:1;min-width:0;border:1.5px solid #c9cce4;border-radius:8px;' +
+    '.ndfb-linkrow{display:flex;gap:8px;margin-top:8px}' +
+    '.ndfb-linkrow[hidden]{display:none}' +
+    '.ndfb-linkin{flex:1;min-width:0;border:1.5px solid #c9cce4;border-radius:8px;' +
     'padding:8px;font:inherit;font-size:14px}' +
-    '#ndfb-attlist{margin-top:2px}' +
+    '.ndfb-attlist{margin-top:2px}' +
     '.ndfb-attchip{display:inline-flex;align-items:center;gap:6px;background:#eceef7;' +
     'border-radius:999px;padding:5px 10px;font-size:12px;margin:6px 6px 0 0}' +
     '.ndfb-attchip button{border:none;background:none;color:#b55;cursor:pointer;font-size:13px;padding:0}' +
@@ -441,20 +459,20 @@
   }
 
   /* ---------- attachments (links + photo/PDF uploads) ---------- */
-  function attachmentsHtml() {
+  function attachmentsHtml(sfx) {
     return '<div class="ndfb-attrow">' +
-      '<button type="button" class="ndfb-attbtn" id="ndfb-addlink">&#128279; Add link</button>' +
-      '<button type="button" class="ndfb-attbtn" id="ndfb-addfile">&#128247; Photo / PDF</button>' +
-      '<input type="file" id="ndfb-file" accept="image/*,application/pdf" hidden>' +
+      '<button type="button" class="ndfb-attbtn" id="ndfb-addlink-' + sfx + '">&#128279; Add link</button>' +
+      '<button type="button" class="ndfb-attbtn" id="ndfb-addfile-' + sfx + '">&#128247; Photo / PDF</button>' +
+      '<input type="file" id="ndfb-file-' + sfx + '" accept="image/*,application/pdf" hidden>' +
       '</div>' +
-      '<div id="ndfb-linkrow" hidden>' +
-      '<input type="url" id="ndfb-linkin" placeholder="Paste the link (https://&hellip;)">' +
-      '<button type="button" class="ndfb-attbtn" id="ndfb-linkok">Add</button></div>' +
-      '<div id="ndfb-attlist"></div>';
+      '<div class="ndfb-linkrow" id="ndfb-linkrow-' + sfx + '" hidden>' +
+      '<input type="url" class="ndfb-linkin" id="ndfb-linkin-' + sfx + '" placeholder="Paste the link (https://&hellip;)">' +
+      '<button type="button" class="ndfb-attbtn" id="ndfb-linkok-' + sfx + '">Add</button></div>' +
+      '<div class="ndfb-attlist" id="ndfb-attlist-' + sfx + '"></div>';
   }
-  function wireAttachments() {
+  function wireAttachments(sfx) {
     var atts = [];
-    var list = document.getElementById('ndfb-attlist');
+    var list = document.getElementById('ndfb-attlist-' + sfx);
     function renderList() {
       var h = '';
       for (var i = 0; i < atts.length; i++) {
@@ -473,24 +491,24 @@
         });
       }
     }
-    document.getElementById('ndfb-addlink').addEventListener('click', function () {
-      var row = document.getElementById('ndfb-linkrow');
+    document.getElementById('ndfb-addlink-' + sfx).addEventListener('click', function () {
+      var row = document.getElementById('ndfb-linkrow-' + sfx);
       row.hidden = !row.hidden;
-      if (!row.hidden) document.getElementById('ndfb-linkin').focus();
+      if (!row.hidden) document.getElementById('ndfb-linkin-' + sfx).focus();
     });
-    document.getElementById('ndfb-linkok').addEventListener('click', function () {
-      var v = norm(document.getElementById('ndfb-linkin').value);
+    document.getElementById('ndfb-linkok-' + sfx).addEventListener('click', function () {
+      var v = norm(document.getElementById('ndfb-linkin-' + sfx).value);
       if (!v) return;
       if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
       atts.push({ t: 'link', url: v });
-      document.getElementById('ndfb-linkin').value = '';
-      document.getElementById('ndfb-linkrow').hidden = true;
+      document.getElementById('ndfb-linkin-' + sfx).value = '';
+      document.getElementById('ndfb-linkrow-' + sfx).hidden = true;
       renderList();
     });
-    document.getElementById('ndfb-addfile').addEventListener('click', function () {
-      document.getElementById('ndfb-file').click();
+    document.getElementById('ndfb-addfile-' + sfx).addEventListener('click', function () {
+      document.getElementById('ndfb-file-' + sfx).click();
     });
-    document.getElementById('ndfb-file').addEventListener('change', function (ev) {
+    document.getElementById('ndfb-file-' + sfx).addEventListener('change', function (ev) {
       var f = ev.target.files && ev.target.files[0];
       ev.target.value = '';
       if (!f) return;
@@ -578,12 +596,12 @@
       '</div>' +
       nameFieldHtml() +
       '<textarea id="ndfb-text" placeholder="Type what you want changed here&hellip;"></textarea>' +
-      attachmentsHtml() +
+      attachmentsHtml('n') +
       '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
       '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
       '</div>';
-    var getAtts = wireAttachments();
+    var getAtts = wireAttachments('n');
     var ta = document.getElementById('ndfb-text');
     var tc = document.getElementById('ndfb-tc');
     var tr = document.getElementById('ndfb-tr');
@@ -631,12 +649,12 @@
       '</div>' +
       nameFieldHtml() +
       '<textarea id="ndfb-text" placeholder="Layout, colours, look and feel, anything about this page as a whole&hellip;"></textarea>' +
-      attachmentsHtml() +
+      attachmentsHtml('n') +
       '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
       '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
       '</div>';
-    var getAtts = wireAttachments();
+    var getAtts = wireAttachments('n');
     var ta = document.getElementById('ndfb-text');
     var sp = document.getElementById('ndfb-sp');
     var ss = document.getElementById('ndfb-ss');
@@ -738,12 +756,12 @@
       (anchor ? ' near &ldquo;' + esc(anchor.label) + '&rdquo;' : '') + '</div>' +
       nameFieldHtml() +
       '<textarea id="ndfb-text" placeholder="What about this area? Spacing, layout, what should go here&hellip;"></textarea>' +
-      attachmentsHtml() +
+      attachmentsHtml('n') +
       '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
       '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
       '</div>';
-    var getAtts = wireAttachments();
+    var getAtts = wireAttachments('n');
     var ta = document.getElementById('ndfb-text');
     document.getElementById('ndfb-cancel').addEventListener('click', closeSheet);
     document.getElementById('ndfb-save').addEventListener('click', function () {
@@ -867,7 +885,8 @@
     html += attachmentsViewHtml(n);
     for (var r = 0; r < reps.length; r++) {
       html += '<div class="ndfb-reply"><b>' + esc(reps[r].author || 'Reply') +
-        ':</b> ' + esc(reps[r].text).replace(/\n/g, '<br>') + '</div>';
+        ':</b> ' + esc(reps[r].text).replace(/\n/g, '<br>') +
+        attachmentsViewHtml(reps[r]) + '</div>';
     }
     html += '<div class="ndfb-acts">';
     if (n.type !== 'site') {
@@ -882,12 +901,14 @@
     if (SHARED) {
       html += '<div class="ndfb-rbox" id="ndfb-rbox-' + n.id + '" hidden>' +
         '<textarea placeholder="Write a reply&hellip;"></textarea>' +
+        attachmentsHtml('r' + n.id) +
         '<div class="ndfb-row"><button type="button" class="ndfb-btn ndfb-btn-p" ' +
         'data-rsend="' + n.id + '">Send reply</button></div></div>';
     }
     html += '</div>';
     return html;
   }
+  var replyAtts = {};
   function wireNoteActions() {
     function noteById(id) {
       var allN = activeNotes();
@@ -918,6 +939,12 @@
           ev.currentTarget.getAttribute('data-st'));
       });
     }
+    replyAtts = {};
+    var rwire = sheet.querySelectorAll('[data-rsend]');
+    for (var rw = 0; rw < rwire.length; rw++) {
+      var rid = rwire[rw].getAttribute('data-rsend');
+      replyAtts[rid] = wireAttachments('r' + rid);
+    }
     var rbtns = sheet.querySelectorAll('[data-reply]');
     for (var b = 0; b < rbtns.length; b++) {
       rbtns[b].addEventListener('click', function (ev) {
@@ -935,6 +962,7 @@
         if (!text) return;
         var author = getAuthor();
         var rep = { kind: 'reply', id: newId(), noteId: id, author: author || 'Reply', text: text, ts: stamp() };
+        if (replyAtts[id]) rep = withAttachments(rep, replyAtts[id]);
         (shared.replies[id] = shared.replies[id] || []).push(rep);
         postEv(rep);
         applyMarks();
@@ -1110,7 +1138,6 @@
     fetchShared(function () {
       applyMarks();
       refreshSend();
-      flushOutbox();
       handleHash();
     });
   }
