@@ -11,7 +11,7 @@
     location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if (!HOST_OK) return;
 
-  var ENDPOINT = 'https://script.google.com/macros/s/AKfycbyc-SldvBWCHrnmGGpsa5IfmNFnhJfKk2AvztCuRg8Z5Cu3EMtsc8vdyWOG77TV0uEJ/exec';
+  var ENDPOINT = 'https://script.google.com/macros/s/AKfycbyQWADkhqwSaANwbhWuuMK_5za9LKRjvSJqzxvBWYDzsfJP2jxlsPeLVf6KaOh6eEhf/exec';
   var SHARED = !!ENDPOINT;
 
   var LS_NOTES = 'nestling_feedback_v1';
@@ -121,6 +121,7 @@
         for (var i = 0; i < evs.length; i++) {
           var ev = evs[i];
           if (!ev || typeof ev !== 'object') continue;
+          if (ev.kind === 'file') continue; /* raw upload rows are server-side only */
           if (ev.kind !== 'status' && ev.id) {
             if (ids[ev.id]) continue; /* duplicate row (retried post) */
             ids[ev.id] = 1;
