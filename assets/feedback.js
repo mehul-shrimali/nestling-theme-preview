@@ -147,6 +147,16 @@
     '#ndfb-toggle.ndfb-on{background:' + INDIGO + '}' +
     '#ndfb-page{right:max(16px,env(safe-area-inset-right,0px));' +
     'bottom:calc(max(16px,env(safe-area-inset-bottom,0px)) + 58px);background:' + TEAL + ';display:none}' +
+    '#ndfb-area{right:max(16px,env(safe-area-inset-right,0px));' +
+    'bottom:calc(max(16px,env(safe-area-inset-bottom,0px)) + 116px);background:' + INDIGO + ';display:none}' +
+    '.ndfb-ovl{position:absolute;top:0;left:0;width:100%;z-index:99989;cursor:crosshair;' +
+    'touch-action:none;background:rgba(240,98,158,.05)}' +
+    '.ndfb-dragrect{position:absolute;border:2px dashed ' + PINK + ';' +
+    'background:rgba(240,98,158,.12);z-index:99990;pointer-events:none}' +
+    '.ndfb-areamark{position:absolute;border:2px dashed ' + PINK + ';border-radius:6px;' +
+    'z-index:4;pointer-events:none}' +
+    '.ndfb-areamark.ndfb-work{border-color:' + AMBER + '}' +
+    '.ndfb-areamark.ndfb-done{border-color:' + GREEN + '}' +
     '#ndfb-send{left:max(16px,env(safe-area-inset-left,0px));' +
     'bottom:calc(max(16px,env(safe-area-inset-bottom,0px)));background:' + INDIGO + ';display:none}' +
     '.ndfb-marked{outline:2px dashed ' + PINK + ' !important;outline-offset:3px;position:relative}' +
@@ -224,11 +234,13 @@
   root.innerHTML =
     '<button class="ndfb-pill" id="ndfb-toggle" type="button">&#9999;&#65039; Give feedback</button>' +
     '<button class="ndfb-pill" id="ndfb-page" type="button">&#128172; Overall note</button>' +
+    '<button class="ndfb-pill" id="ndfb-area" type="button">&#9634; Select area</button>' +
     '<button class="ndfb-pill" id="ndfb-send" type="button"></button>';
   document.body.appendChild(root);
 
   var btnToggle = document.getElementById('ndfb-toggle');
   var btnPage = document.getElementById('ndfb-page');
+  var btnArea = document.getElementById('ndfb-area');
   var btnSend = document.getElementById('ndfb-send');
   var mode = false;
 
@@ -294,6 +306,37 @@
       else if (seen[k].state === 'working') b.classList.add('ndfb-work');
       b.setAttribute('data-ndfb', String(seen[k].count));
     }
+    renderAreaMarks();
+  }
+  function clearAreaMarks() {
+    var m = document.querySelectorAll('.ndfb-areamark');
+    for (var i = 0; i < m.length; i++) m[i].parentNode.removeChild(m[i]);
+  }
+  function renderAreaMarks() {
+    clearAreaMarks();
+    var here = pagePath();
+    var all = activeNotes();
+    var docW = document.documentElement.clientWidth;
+    for (var n = 0; n < all.length; n++) {
+      var note = all[n];
+      if (note.page !== here || note.type !== 'area' || !note.area) continue;
+      var a = note.area, top = null;
+      if (note.asig) {
+        var el = findBlock(note.asig);
+        if (el) top = el.getBoundingClientRect().top + window.pageYOffset + a.dy;
+      }
+      if (top === null) top = a.y || 0;
+      var st = statusFor(note.id);
+      var d = document.createElement('div');
+      d.className = 'ndfb-areamark' +
+        (st === 'done' ? ' ndfb-done' : st === 'working' ? ' ndfb-work' : '');
+      d.style.top = top + 'px';
+      d.style.left = (a.xr * docW) + 'px';
+      d.style.width = (a.wr * docW) + 'px';
+      d.style.height = a.h + 'px';
+      d.setAttribute('data-note', note.id);
+      document.body.appendChild(d);
+    }
   }
   function flashEl(el) {
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -304,6 +347,13 @@
     if (n.type === 'site') { closeSheet(); toast('This note is about the whole website, not one spot.'); return; }
     if (n.page === pagePath()) {
       closeSheet();
+      if (n.type === 'area') {
+        var am = document.querySelector('.ndfb-areamark[data-note="' + n.id + '"]');
+        if (!am && n.asig) am = findBlock(n.asig);
+        if (am) flashEl(am);
+        else toast('Could not find that area; the page may have changed since.');
+        return;
+      }
       if (!n.osig) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
         toast('This is an overall note about this page.');
@@ -459,10 +509,105 @@
     setTimeout(function () { ta.focus(); }, 60);
   }
 
+  /* ---------- area selection ---------- */
+  var ovl = null, dragRect = null, dragStart = null, suppressClick = false;
+  function endAreaSelect() {
+    if (ovl && ovl.parentNode) ovl.parentNode.removeChild(ovl);
+    if (dragRect && dragRect.parentNode) dragRect.parentNode.removeChild(dragRect);
+    ovl = null; dragRect = null; dragStart = null;
+  }
+  function areaAnchor(rect) {
+    var blocks = document.querySelectorAll(SEL);
+    var best = null, bestTop = -1;
+    for (var i = 0; i < blocks.length; i++) {
+      var el = blocks[i];
+      if (el.closest(EXCLUDE)) continue;
+      if (!norm(blockText(el))) continue;
+      var t = el.getBoundingClientRect().top + window.pageYOffset;
+      if (t <= rect.y + 8 && t > bestTop) { bestTop = t; best = el; }
+    }
+    return best ? {
+      sig: norm(blockText(best)).slice(0, 80),
+      top: bestTop,
+      label: snip(blockText(best), 60)
+    } : null;
+  }
+  function startAreaSelect() {
+    closeSheet();
+    endAreaSelect();
+    ovl = document.createElement('div');
+    ovl.className = 'ndfb-ovl';
+    ovl.style.height = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) + 'px';
+    document.body.appendChild(ovl);
+    toast('Drag over the area you want to comment on. A small tap cancels.');
+    ovl.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      dragStart = { x: e.pageX, y: e.pageY };
+      dragRect = document.createElement('div');
+      dragRect.className = 'ndfb-dragrect';
+      document.body.appendChild(dragRect);
+      try { ovl.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    ovl.addEventListener('pointermove', function (e) {
+      if (!dragStart || !dragRect) return;
+      e.preventDefault();
+      var x = Math.min(e.pageX, dragStart.x), y = Math.min(e.pageY, dragStart.y);
+      var w = Math.abs(e.pageX - dragStart.x), h = Math.abs(e.pageY - dragStart.y);
+      dragRect.style.left = x + 'px'; dragRect.style.top = y + 'px';
+      dragRect.style.width = w + 'px'; dragRect.style.height = h + 'px';
+    });
+    ovl.addEventListener('pointerup', function (e) {
+      if (!dragStart) { endAreaSelect(); return; }
+      var x = Math.min(e.pageX, dragStart.x), y = Math.min(e.pageY, dragStart.y);
+      var w = Math.abs(e.pageX - dragStart.x), h = Math.abs(e.pageY - dragStart.y);
+      endAreaSelect();
+      suppressClick = true;
+      setTimeout(function () { suppressClick = false; }, 400);
+      if (w < 14 || h < 14) { toast('Selection cancelled.'); return; }
+      openAreaSheet({ x: x, y: y, w: w, h: h });
+    });
+  }
+  function openAreaSheet(rect) {
+    openBack();
+    var anchor = areaAnchor(rect);
+    var docW = document.documentElement.clientWidth;
+    sheet.innerHTML =
+      '<h3>Your note on this area</h3>' +
+      '<div class="ndfb-quote">Selected area' +
+      (anchor ? ' near &ldquo;' + esc(anchor.label) + '&rdquo;' : '') + '</div>' +
+      nameFieldHtml() +
+      '<textarea id="ndfb-text" placeholder="What about this area? Spacing, layout, what should go here&hellip;"></textarea>' +
+      '<div class="ndfb-row">' +
+      '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
+      '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
+      '</div>';
+    var ta = document.getElementById('ndfb-text');
+    document.getElementById('ndfb-cancel').addEventListener('click', closeSheet);
+    document.getElementById('ndfb-save').addEventListener('click', function () {
+      var text = ta.value.trim();
+      if (!text) { ta.focus(); return; }
+      saveNote({
+        id: newId(), page: pagePath(), title: pageTitle(),
+        anchor: anchor ? anchor.label : '',
+        osig: '', asig: anchor ? anchor.sig : '',
+        original: 'Selected area' + (anchor ? ' near "' + anchor.label + '"' : ''),
+        area: {
+          dy: anchor ? rect.y - anchor.top : 0,
+          y: rect.y, xr: rect.x / docW, wr: rect.w / docW, h: rect.h
+        },
+        type: 'area', text: text, author: takeName(), ts: stamp()
+      });
+      applyMarks();
+      closeSheet();
+      toast('Saved ✓ — the area is outlined in pink.');
+    });
+    setTimeout(function () { ta.focus(); }, 60);
+  }
+
   /* ---------- review & send sheet ---------- */
   function typeLabel(t) {
     return t === 'rewrite' ? 'Rewrite' : t === 'page' ? 'Page overall' :
-      t === 'site' ? 'Whole website' : 'Comment';
+      t === 'site' ? 'Whole website' : t === 'area' ? 'Area' : 'Comment';
   }
   function groupNotes(list) {
     var byPage = {}, order = [];
@@ -496,6 +641,9 @@
           lines.push(k + ') REWRITE' + at);
           lines.push('   from: “' + snip(n.original, 120) + '”');
           lines.push('   to: ' + n.text);
+        } else if (n.type === 'area') {
+          lines.push(k + ') AREA' + (n.anchor ? ' (near “' + n.anchor + '”)' : ''));
+          lines.push('   note: ' + n.text);
         } else if (n.type === 'page' || n.type === 'site') {
           lines.push(k + ') OVERALL');
           lines.push('   note: ' + n.text);
@@ -702,15 +850,31 @@
     btnToggle.classList.toggle('ndfb-on', mode);
     btnToggle.innerHTML = mode ? '&#10003; Done' : '&#9999;&#65039; Give feedback';
     btnPage.style.display = mode ? 'block' : 'none';
-    if (mode) toast('Tap any paragraph, heading or photo — or use “Overall note” for the whole page or website.');
-    else closeSheet();
+    btnArea.style.display = mode ? 'block' : 'none';
+    if (mode) toast('Tap any paragraph, heading or photo — or use “Select area” / “Overall note”.');
+    else { closeSheet(); endAreaSelect(); }
   });
 
   btnPage.addEventListener('click', openOverallSheet);
+  btnArea.addEventListener('click', startAreaSelect);
   btnSend.addEventListener('click', openReviewSheet);
 
+  var rzT = null;
+  window.addEventListener('resize', function () {
+    clearTimeout(rzT);
+    rzT = setTimeout(renderAreaMarks, 400);
+  });
+  window.addEventListener('load', function () { applyMarks(); });
+
   document.addEventListener('click', function (e) {
+    if (suppressClick) {
+      suppressClick = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (!mode) return;
+    if (ovl) return;
     if (e.target.closest('#ndfb-root')) return;
     var el = e.target.closest(SEL);
     if (!el || el.closest(EXCLUDE)) return;
