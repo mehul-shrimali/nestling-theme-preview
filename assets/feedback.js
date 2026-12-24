@@ -287,9 +287,18 @@
   }
 
   function refreshSend() {
-    var n = activeNotes().length;
-    btnSend.style.display = n ? 'block' : 'none';
-    btnSend.innerHTML = (SHARED ? '&#128172; Comments (' : '&#128232; Send notes (') + n + ')';
+    var all = activeNotes();
+    var here = pagePath();
+    var pc = 0;
+    for (var i = 0; i < all.length; i++) if (all[i].page === here) pc++;
+    btnSend.style.display = all.length ? 'block' : 'none';
+    if (!SHARED) {
+      btnSend.innerHTML = '&#128232; Send notes (' + all.length + ')';
+      return;
+    }
+    btnSend.innerHTML = '&#128172; ' + (pc
+      ? pc + ' on this page &middot; ' + all.length + ' all'
+      : 'Comments (' + all.length + ')');
   }
 
   /* ---------- marking ---------- */
@@ -1000,16 +1009,27 @@
     if (am) am.addEventListener('click', function () { openNoteSheet(blockEl); });
     document.getElementById('ndfb-closeb').addEventListener('click', closeSheet);
   }
+  var reviewScope = 'page', scopeChosen = false;
   function openReviewSheet() {
     closeSheet();
     openBack();
     var all = activeNotes();
-    var counts = { all: all.length, open: 0, closed: 0 };
-    for (var c = 0; c < all.length; c++) counts[statusFor(all[c].id)]++;
+    var here = pagePath();
+    var pageAll = all.filter(function (n) { return n.page === here; });
+    if (!scopeChosen) reviewScope = pageAll.length ? 'page' : 'all';
+    var base = reviewScope === 'page' ? pageAll : all;
+    var counts = { all: base.length, open: 0, closed: 0 };
+    for (var c = 0; c < base.length; c++) counts[statusFor(base[c].id)]++;
     var list = SHARED && reviewFilter !== 'all'
-      ? all.filter(function (n) { return statusFor(n.id) === reviewFilter; })
-      : all;
-    var html = '<h3>' + (SHARED ? 'Comments' : 'Your notes') + ' (' + all.length + ')</h3>';
+      ? base.filter(function (n) { return statusFor(n.id) === reviewFilter; })
+      : base;
+    var html = '<h3>' + (SHARED ? 'Comments' : 'Your notes') + ' (' + base.length + ')</h3>';
+    html += '<div class="ndfb-chips">' +
+      '<button type="button" class="ndfb-chip' + (reviewScope === 'page' ? ' ndfb-sel' : '') +
+      '" data-scope="page">This page (' + pageAll.length + ')</button>' +
+      '<button type="button" class="ndfb-chip' + (reviewScope === 'all' ? ' ndfb-sel' : '') +
+      '" data-scope="all">All pages (' + all.length + ')</button>' +
+      '</div>';
     if (SHARED) {
       var FILTERS = [['all', 'All'], ['open', 'Open'], ['closed', 'Closed']];
       html += '<div class="ndfb-chips">';
@@ -1051,6 +1071,14 @@
     for (var ch = 0; ch < chips.length; ch++) {
       chips[ch].addEventListener('click', function (ev) {
         reviewFilter = ev.currentTarget.getAttribute('data-filter');
+        openReviewSheet();
+      });
+    }
+    var scps = sheet.querySelectorAll('[data-scope]');
+    for (var sc = 0; sc < scps.length; sc++) {
+      scps[sc].addEventListener('click', function (ev) {
+        reviewScope = ev.currentTarget.getAttribute('data-scope');
+        scopeChosen = true;
         openReviewSheet();
       });
     }
