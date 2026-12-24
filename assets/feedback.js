@@ -30,7 +30,7 @@
   }
   var notes = lsGet(LS_NOTES);      /* device-mode notes */
   var outbox = lsGet(LS_OUTBOX);    /* shared-mode events waiting to post */
-  var shared = { notes: [], replies: {}, statuses: {} }; /* fetched shared state */
+  var shared = { notes: [], replies: {}, statuses: {}, files: {} }; /* fetched shared state */
   function getAuthor() {
     try { return localStorage.getItem(LS_AUTHOR) || ''; } catch (e) { return ''; }
   }
@@ -117,7 +117,7 @@
     window[cb] = function (data) {
       try {
         var evs = (data && data.events) || [];
-        shared.notes = []; shared.replies = {};
+        shared.notes = []; shared.replies = {}; shared.statuses = {}; shared.files = {};
         for (var i = 0; i < evs.length; i++) {
           var ev = evs[i];
           if (ev.kind === 'note') shared.notes.push(ev);
@@ -125,6 +125,8 @@
             (shared.replies[ev.noteId] = shared.replies[ev.noteId] || []).push(ev);
           } else if (ev.kind === 'status' && ev.noteId) {
             shared.statuses[ev.noteId] = ev.status || 'open';
+          } else if (ev.kind === 'fileref' && ev.id) {
+            shared.files[ev.id] = ev;
           }
         }
       } catch (e) {}
@@ -219,7 +221,21 @@
     '.ndfb-del{position:absolute;top:6px;right:8px;border:none;background:none;' +
     'color:#b55;font-size:16px;cursor:pointer;padding:4px}' +
     '.ndfb-pg{margin:14px 0 4px;font-weight:700;color:' + PINK + ';font-size:14px}' +
-    '.ndfb-hint{font-size:13px;color:#666;margin-top:8px;text-align:center}';
+    '.ndfb-hint{font-size:13px;color:#666;margin-top:8px;text-align:center}' +
+    '.ndfb-attrow{display:flex;gap:8px;margin-top:10px}' +
+    '.ndfb-attbtn{border:1.5px solid #c9cce4;background:#fff;color:' + INDIGO + ';' +
+    'border-radius:8px;padding:8px 10px;font-size:13px;font-weight:600;cursor:pointer}' +
+    '#ndfb-linkrow{display:flex;gap:8px;margin-top:8px}' +
+    '#ndfb-linkrow[hidden]{display:none}' +
+    '#ndfb-linkin{flex:1;min-width:0;border:1.5px solid #c9cce4;border-radius:8px;' +
+    'padding:8px;font:inherit;font-size:14px}' +
+    '#ndfb-attlist{margin-top:2px}' +
+    '.ndfb-attchip{display:inline-flex;align-items:center;gap:6px;background:#eceef7;' +
+    'border-radius:999px;padding:5px 10px;font-size:12px;margin:6px 6px 0 0}' +
+    '.ndfb-attchip button{border:none;background:none;color:#b55;cursor:pointer;font-size:13px;padding:0}' +
+    '.ndfb-attview{margin-top:8px;font-size:13px}' +
+    '.ndfb-attview a{color:' + INDIGO + ';font-weight:600}' +
+    '.ndfb-attview img{max-width:100%;max-height:220px;border-radius:8px;border:1px solid #e3e5f0;display:block}';
 
   var style = document.createElement('style');
   style.textContent = css;
@@ -424,6 +440,129 @@
     refreshSend();
   }
 
+  /* ---------- attachments (links + photo/PDF uploads) ---------- */
+  function attachmentsHtml() {
+    return '<div class="ndfb-attrow">' +
+      '<button type="button" class="ndfb-attbtn" id="ndfb-addlink">&#128279; Add link</button>' +
+      '<button type="button" class="ndfb-attbtn" id="ndfb-addfile">&#128247; Photo / PDF</button>' +
+      '<input type="file" id="ndfb-file" accept="image/*,application/pdf" hidden>' +
+      '</div>' +
+      '<div id="ndfb-linkrow" hidden>' +
+      '<input type="url" id="ndfb-linkin" placeholder="Paste the link (https://&hellip;)">' +
+      '<button type="button" class="ndfb-attbtn" id="ndfb-linkok">Add</button></div>' +
+      '<div id="ndfb-attlist"></div>';
+  }
+  function wireAttachments() {
+    var atts = [];
+    var list = document.getElementById('ndfb-attlist');
+    function renderList() {
+      var h = '';
+      for (var i = 0; i < atts.length; i++) {
+        var a = atts[i];
+        h += '<span class="ndfb-attchip">' +
+          (a.t === 'link' ? '&#128279; ' + esc(snip(a.url, 36)) :
+            '&#128206; ' + esc(snip(a.name, 28)) + (a.state === 'up' ? ' (uploading&hellip;)' : ' ✓')) +
+          ' <button type="button" data-ai="' + i + '">&#10005;</button></span>';
+      }
+      list.innerHTML = h;
+      var xs = list.querySelectorAll('[data-ai]');
+      for (var x = 0; x < xs.length; x++) {
+        xs[x].addEventListener('click', function (ev) {
+          atts.splice(parseInt(ev.currentTarget.getAttribute('data-ai'), 10), 1);
+          renderList();
+        });
+      }
+    }
+    document.getElementById('ndfb-addlink').addEventListener('click', function () {
+      var row = document.getElementById('ndfb-linkrow');
+      row.hidden = !row.hidden;
+      if (!row.hidden) document.getElementById('ndfb-linkin').focus();
+    });
+    document.getElementById('ndfb-linkok').addEventListener('click', function () {
+      var v = norm(document.getElementById('ndfb-linkin').value);
+      if (!v) return;
+      if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+      atts.push({ t: 'link', url: v });
+      document.getElementById('ndfb-linkin').value = '';
+      document.getElementById('ndfb-linkrow').hidden = true;
+      renderList();
+    });
+    document.getElementById('ndfb-addfile').addEventListener('click', function () {
+      document.getElementById('ndfb-file').click();
+    });
+    document.getElementById('ndfb-file').addEventListener('change', function (ev) {
+      var f = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!f) return;
+      if (!SHARED) { toast('Photo and PDF upload works once shared comments are on; links work now.', 5000); return; }
+      if (f.size > 8 * 1024 * 1024) { toast('That file is too big — please keep it under 8 MB.', 5000); return; }
+      var entry = { t: 'file', id: newId(), name: f.name, mime: f.type || 'application/octet-stream', state: 'up' };
+      atts.push(entry);
+      renderList();
+      var rd = new FileReader();
+      rd.onload = function () {
+        var b64 = String(rd.result).split(',')[1] || '';
+        try {
+          fetch(ENDPOINT, {
+            method: 'POST', mode: 'no-cors',
+            headers: { 'Content-Type': 'text/plain' },
+            body: JSON.stringify({ kind: 'file', id: entry.id, name: entry.name, mime: entry.mime, data: b64 })
+          }).then(function () {
+            entry.state = 'ok';
+            renderList();
+            setTimeout(function () {
+              fetchShared(function () { applyMarks(); refreshSend(); });
+            }, 3000);
+          }, function () { entry.state = 'ok'; renderList(); });
+        } catch (e2) {}
+      };
+      rd.readAsDataURL(f);
+    });
+    return function () {
+      var links = [], files = [];
+      for (var i = 0; i < atts.length; i++) {
+        if (atts[i].t === 'link') links.push(atts[i].url);
+        else files.push({ id: atts[i].id, name: atts[i].name, mime: atts[i].mime });
+      }
+      return { links: links, files: files };
+    };
+  }
+  function withAttachments(note, getAtts) {
+    var ax = getAtts();
+    if (ax.links.length) note.links = ax.links;
+    if (ax.files.length) note.files = ax.files;
+    return note;
+  }
+  function attachmentsViewHtml(n) {
+    var html = '';
+    if (n.links && n.links.length) {
+      for (var li = 0; li < n.links.length; li++) {
+        var u = String(n.links[li]).replace(/"/g, '%22');
+        html += '<div class="ndfb-attview"><a href="' + u + '" target="_blank" rel="noopener">&#128279; ' +
+          esc(snip(n.links[li], 48)) + '</a></div>';
+      }
+    }
+    if (n.files && n.files.length) {
+      for (var fi = 0; fi < n.files.length; fi++) {
+        var fmeta = n.files[fi];
+        var fr = shared.files[fmeta.id];
+        if (fr && fr.gid && /^image\//.test(fr.mime || '')) {
+          var vu = String(fr.view || fr.url || '#').replace(/"/g, '%22');
+          html += '<div class="ndfb-attview"><a href="' + vu + '" target="_blank" rel="noopener">' +
+            '<img src="https://drive.google.com/thumbnail?id=' + fr.gid + '&amp;sz=w800" alt="' +
+            esc(fmeta.name) + '"></a></div>';
+        } else if (fr) {
+          var vu2 = String(fr.view || fr.url || '#').replace(/"/g, '%22');
+          html += '<div class="ndfb-attview"><a href="' + vu2 + '" target="_blank" rel="noopener">&#128206; ' +
+            esc(fmeta.name) + '</a></div>';
+        } else {
+          html += '<div class="ndfb-attview">&#128206; ' + esc(fmeta.name) + ' <i>(processing&hellip;)</i></div>';
+        }
+      }
+    }
+    return html;
+  }
+
   function openNoteSheet(el) {
     closeSheet();
     openBack();
@@ -439,10 +578,12 @@
       '</div>' +
       nameFieldHtml() +
       '<textarea id="ndfb-text" placeholder="Type what you want changed here&hellip;"></textarea>' +
+      attachmentsHtml() +
       '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
       '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
       '</div>';
+    var getAtts = wireAttachments();
     var ta = document.getElementById('ndfb-text');
     var tc = document.getElementById('ndfb-tc');
     var tr = document.getElementById('ndfb-tr');
@@ -464,13 +605,13 @@
       var text = ta.value.trim();
       if (!text) { ta.focus(); return; }
       if (kind === 'rewrite' && norm(text) === norm(original)) { ta.focus(); return; }
-      saveNote({
+      saveNote(withAttachments({
         id: newId(), page: pagePath(), title: pageTitle(),
         anchor: nearestHeading(el),
         osig: norm(original).slice(0, 80),
         original: snip(original, 220),
         type: kind, text: text, author: takeName(), ts: stamp()
-      });
+      }, getAtts));
       applyMarks();
       closeSheet();
       toast('Saved ✓ — it’s marked in pink. Keep going, send all notes when done.');
@@ -490,10 +631,12 @@
       '</div>' +
       nameFieldHtml() +
       '<textarea id="ndfb-text" placeholder="Layout, colours, look and feel, anything about this page as a whole&hellip;"></textarea>' +
+      attachmentsHtml() +
       '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
       '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
       '</div>';
+    var getAtts = wireAttachments();
     var ta = document.getElementById('ndfb-text');
     var sp = document.getElementById('ndfb-sp');
     var ss = document.getElementById('ndfb-ss');
@@ -513,14 +656,14 @@
     document.getElementById('ndfb-save').addEventListener('click', function () {
       var text = ta.value.trim();
       if (!text) { ta.focus(); return; }
-      saveNote({
+      saveNote(withAttachments({
         id: newId(),
         page: scope === 'site' ? '__site__' : pagePath(),
         title: scope === 'site' ? 'Whole website' : pageTitle(),
         anchor: '', osig: '', original: '',
         type: scope === 'site' ? 'site' : 'page',
         text: text, author: takeName(), ts: stamp()
-      });
+      }, getAtts));
       closeSheet();
       toast('Saved ✓ — added as an overall note.');
     });
@@ -595,16 +738,18 @@
       (anchor ? ' near &ldquo;' + esc(anchor.label) + '&rdquo;' : '') + '</div>' +
       nameFieldHtml() +
       '<textarea id="ndfb-text" placeholder="What about this area? Spacing, layout, what should go here&hellip;"></textarea>' +
+      attachmentsHtml() +
       '<div class="ndfb-row">' +
       '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-cancel">Cancel</button>' +
       '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-save">Save note</button>' +
       '</div>';
+    var getAtts = wireAttachments();
     var ta = document.getElementById('ndfb-text');
     document.getElementById('ndfb-cancel').addEventListener('click', closeSheet);
     document.getElementById('ndfb-save').addEventListener('click', function () {
       var text = ta.value.trim();
       if (!text) { ta.focus(); return; }
-      saveNote({
+      saveNote(withAttachments({
         id: newId(), page: pagePath(), title: pageTitle(),
         anchor: anchor ? anchor.label : '',
         osig: '', asig: anchor ? anchor.sig : '',
@@ -614,7 +759,7 @@
           y: rect.y, xr: rect.x / docW, wr: rect.w / docW, h: rect.h
         },
         type: 'area', text: text, author: takeName(), ts: stamp()
-      });
+      }, getAtts));
       applyMarks();
       closeSheet();
       toast('Saved ✓ — the area is outlined in pink.');
@@ -670,6 +815,15 @@
           lines.push('   on: “' + snip(n.original, 100) + '”');
           lines.push('   note: ' + n.text);
         }
+        if (n.links) {
+          for (var l2 = 0; l2 < n.links.length; l2++) lines.push('   link: ' + n.links[l2]);
+        }
+        if (n.files) {
+          for (var f2 = 0; f2 < n.files.length; f2++) {
+            var fr2 = shared.files[n.files[f2].id];
+            lines.push('   file: ' + n.files[f2].name + (fr2 && fr2.view ? ' — ' + fr2.view : ''));
+          }
+        }
       }
     }
     return lines.join('\n');
@@ -710,6 +864,7 @@
       (SHARED && n.author ? ' &middot; ' + esc(n.author) : '') +
       (n.anchor ? ' &middot; under &ldquo;' + esc(n.anchor) + '&rdquo;' : '') +
       '<br>' + esc(n.text).replace(/\n/g, '<br>');
+    html += attachmentsViewHtml(n);
     for (var r = 0; r < reps.length; r++) {
       html += '<div class="ndfb-reply"><b>' + esc(reps[r].author || 'Reply') +
         ':</b> ' + esc(reps[r].text).replace(/\n/g, '<br>') + '</div>';
