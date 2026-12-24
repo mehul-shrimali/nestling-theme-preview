@@ -76,10 +76,11 @@
     return shared.notes.concat(pend);
   }
   function repliesFor(id) { return shared.replies[id] || []; }
-  function statusFor(id) { return shared.statuses[id] || 'open'; }
-  function rankState(a, b) {
-    var r = { open: 2, working: 1, done: 0 };
-    return (r[b] > r[a]) ? b : a;
+  function statusFor(id) {
+    var s = shared.statuses[id] || 'open';
+    if (s === 'done') return 'closed';   /* legacy values */
+    if (s === 'working') return 'open';
+    return s;
   }
 
   /* ---------- networking (shared mode) ---------- */
@@ -154,7 +155,7 @@
     '.ndfb-dragrect{position:absolute;border:2px dashed ' + PINK + ';' +
     'background:rgba(240,98,158,.12);z-index:99990;pointer-events:none}' +
     '.ndfb-areamark{position:absolute;border:2px dashed ' + PINK + ';border-radius:6px;' +
-    'z-index:4;pointer-events:none}' +
+    'z-index:4;cursor:pointer}' +
     '.ndfb-areamark.ndfb-work{border-color:' + AMBER + '}' +
     '.ndfb-areamark.ndfb-done{border-color:' + GREEN + '}' +
     '#ndfb-send{left:max(16px,env(safe-area-inset-left,0px));' +
@@ -176,8 +177,7 @@
     '.ndfb-st{display:inline-block;border-radius:999px;padding:2px 9px;font-size:11px;' +
     'font-weight:700;color:#fff;vertical-align:1px;margin-left:6px}' +
     '.ndfb-st-open{background:' + PINK + '}' +
-    '.ndfb-st-working{background:' + AMBER + '}' +
-    '.ndfb-st-done{background:' + GREEN + '}' +
+    '.ndfb-st-closed{background:#8a8fa3}' +
     '.ndfb-acts{display:flex;gap:14px;margin-top:8px;flex-wrap:wrap}' +
     '.ndfb-act{border:none;background:none;color:' + INDIGO + ';font-weight:600;' +
     'font-size:13px;cursor:pointer;padding:2px 0;text-decoration:underline}' +
@@ -286,25 +286,19 @@
       if (all[n].page !== here) continue;
       var sig = all[n].osig;
       if (!sig) continue;
-      var st = statusFor(all[n].id);
+      if (statusFor(all[n].id) === 'closed') continue;
       for (var i = 0; i < blocks.length; i++) {
         var el = blocks[i];
         if (el.closest(EXCLUDE)) continue;
         if (norm(blockText(el)).slice(0, 80) === sig) {
-          var cur = seen[i] || { count: 0, state: 'done' };
-          cur.count++;
-          cur.state = rankState(cur.state, st);
-          seen[i] = cur;
+          seen[i] = (seen[i] || 0) + 1;
           break;
         }
       }
     }
     for (var k in seen) {
-      var b = blocks[k];
-      b.classList.add('ndfb-marked');
-      if (seen[k].state === 'done') b.classList.add('ndfb-done');
-      else if (seen[k].state === 'working') b.classList.add('ndfb-work');
-      b.setAttribute('data-ndfb', String(seen[k].count));
+      blocks[k].classList.add('ndfb-marked');
+      blocks[k].setAttribute('data-ndfb', String(seen[k]));
     }
     renderAreaMarks();
   }
@@ -320,21 +314,27 @@
     for (var n = 0; n < all.length; n++) {
       var note = all[n];
       if (note.page !== here || note.type !== 'area' || !note.area) continue;
+      if (statusFor(note.id) === 'closed') continue;
       var a = note.area, top = null;
       if (note.asig) {
         var el = findBlock(note.asig);
         if (el) top = el.getBoundingClientRect().top + window.pageYOffset + a.dy;
       }
       if (top === null) top = a.y || 0;
-      var st = statusFor(note.id);
       var d = document.createElement('div');
-      d.className = 'ndfb-areamark' +
-        (st === 'done' ? ' ndfb-done' : st === 'working' ? ' ndfb-work' : '');
+      d.className = 'ndfb-areamark';
       d.style.top = top + 'px';
       d.style.left = (a.xr * docW) + 'px';
       d.style.width = (a.wr * docW) + 'px';
       d.style.height = a.h + 'px';
       d.setAttribute('data-note', note.id);
+      (function (nn) {
+        d.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openThreadSheet([nn], null);
+        });
+      })(note);
       document.body.appendChild(d);
     }
   }
@@ -674,24 +674,142 @@
   }
 
   var reviewFilter = 'all';
+  var sheetRefresh = null;
   function setStatus(id, st) {
     shared.statuses[id] = st;
     postEv({ kind: 'status', id: newId(), noteId: id, status: st, author: getAuthor() || '', ts: stamp() });
     applyMarks();
-    openReviewSheet();
+    if (sheetRefresh) sheetRefresh();
+  }
+  function noteItemHtml(n) {
+    var reps = repliesFor(n.id);
+    var st = statusFor(n.id);
+    var html = '<div class="ndfb-item" data-note="' + n.id + '">' +
+      (!SHARED ? '<button type="button" class="ndfb-del" data-id="' + n.id + '">&#10005;</button>' : '') +
+      '<b>' + typeLabel(n.type) + '</b>' +
+      (SHARED ? '<span class="ndfb-st ndfb-st-' + (st === 'closed' ? 'closed' : 'open') + '">' +
+        (st === 'closed' ? 'Closed' : 'Open') + '</span>' : '') +
+      (SHARED && n.author ? ' &middot; ' + esc(n.author) : '') +
+      (n.anchor ? ' &middot; under &ldquo;' + esc(n.anchor) + '&rdquo;' : '') +
+      '<br>' + esc(n.text).replace(/\n/g, '<br>');
+    for (var r = 0; r < reps.length; r++) {
+      html += '<div class="ndfb-reply"><b>' + esc(reps[r].author || 'Reply') +
+        ':</b> ' + esc(reps[r].text).replace(/\n/g, '<br>') + '</div>';
+    }
+    html += '<div class="ndfb-acts">';
+    if (n.type !== 'site') {
+      html += '<button type="button" class="ndfb-act" data-go="' + n.id + '">Go to spot &rarr;</button>';
+    }
+    if (SHARED) {
+      html += '<button type="button" class="ndfb-act" data-reply="' + n.id + '">Reply</button>';
+      if (st === 'closed') html += '<button type="button" class="ndfb-act" data-st="open" data-id="' + n.id + '">Reopen</button>';
+      else html += '<button type="button" class="ndfb-act" data-st="closed" data-id="' + n.id + '">Close</button>';
+    }
+    html += '</div>';
+    if (SHARED) {
+      html += '<div class="ndfb-rbox" id="ndfb-rbox-' + n.id + '" hidden>' +
+        '<textarea placeholder="Write a reply&hellip;"></textarea>' +
+        '<div class="ndfb-row"><button type="button" class="ndfb-btn ndfb-btn-p" ' +
+        'data-rsend="' + n.id + '">Send reply</button></div></div>';
+    }
+    html += '</div>';
+    return html;
+  }
+  function wireNoteActions() {
+    function noteById(id) {
+      var allN = activeNotes();
+      for (var q = 0; q < allN.length; q++) if (allN[q].id === id) return allN[q];
+      return null;
+    }
+    var dels = sheet.querySelectorAll('.ndfb-del');
+    for (var d = 0; d < dels.length; d++) {
+      dels[d].addEventListener('click', function (ev) {
+        var id = ev.currentTarget.getAttribute('data-id');
+        notes = notes.filter(function (x) { return x.id !== id; });
+        lsSet(LS_NOTES, notes);
+        refreshSend(); applyMarks();
+        if (activeNotes().length && sheetRefresh) sheetRefresh(); else closeSheet();
+      });
+    }
+    var gos = sheet.querySelectorAll('[data-go]');
+    for (var gi = 0; gi < gos.length; gi++) {
+      gos[gi].addEventListener('click', function (ev) {
+        var n = noteById(ev.currentTarget.getAttribute('data-go'));
+        if (n) jumpTo(n);
+      });
+    }
+    var sts = sheet.querySelectorAll('[data-st]');
+    for (var si = 0; si < sts.length; si++) {
+      sts[si].addEventListener('click', function (ev) {
+        setStatus(ev.currentTarget.getAttribute('data-id'),
+          ev.currentTarget.getAttribute('data-st'));
+      });
+    }
+    var rbtns = sheet.querySelectorAll('[data-reply]');
+    for (var b = 0; b < rbtns.length; b++) {
+      rbtns[b].addEventListener('click', function (ev) {
+        var id = ev.currentTarget.getAttribute('data-reply');
+        var box = document.getElementById('ndfb-rbox-' + id);
+        if (box) { box.hidden = !box.hidden; if (!box.hidden) box.querySelector('textarea').focus(); }
+      });
+    }
+    var rsends = sheet.querySelectorAll('[data-rsend]');
+    for (var s2 = 0; s2 < rsends.length; s2++) {
+      rsends[s2].addEventListener('click', function (ev) {
+        var id = ev.currentTarget.getAttribute('data-rsend');
+        var box = document.getElementById('ndfb-rbox-' + id);
+        var text = box ? norm(box.querySelector('textarea').value) : '';
+        if (!text) return;
+        var author = getAuthor();
+        var rep = { kind: 'reply', id: newId(), noteId: id, author: author || 'Reply', text: text, ts: stamp() };
+        (shared.replies[id] = shared.replies[id] || []).push(rep);
+        postEv(rep);
+        applyMarks();
+        if (sheetRefresh) sheetRefresh();
+      });
+    }
+  }
+  function notesForBlock(el) {
+    var sig = norm(blockText(el)).slice(0, 80);
+    var here = pagePath();
+    return activeNotes().filter(function (n) { return n.page === here && n.osig === sig; });
+  }
+  function openThreadSheet(list, blockEl) {
+    if (!list.length) return;
+    closeSheet();
+    openBack();
+    sheetRefresh = function () {
+      var l2 = blockEl ? notesForBlock(blockEl) : list;
+      if (l2.length) openThreadSheet(l2, blockEl); else closeSheet();
+    };
+    var html = '<h3>Comments here (' + list.length + ')</h3>';
+    if (blockEl) {
+      html += '<div class="ndfb-quote">&ldquo;' + esc(snip(blockText(blockEl), 140)) + '&rdquo;</div>';
+    } else {
+      html += '<div class="ndfb-quote">' + esc(list[0].original || 'Selected area') + '</div>';
+    }
+    for (var i = 0; i < list.length; i++) html += noteItemHtml(list[i]);
+    html += '<div class="ndfb-row">' +
+      (blockEl ? '<button type="button" class="ndfb-btn ndfb-btn-p" id="ndfb-addmore">Add a note here</button>' : '') +
+      '<button type="button" class="ndfb-btn ndfb-btn-s" id="ndfb-closeb">Close</button></div>';
+    sheet.innerHTML = html;
+    wireNoteActions();
+    var am = document.getElementById('ndfb-addmore');
+    if (am) am.addEventListener('click', function () { openNoteSheet(blockEl); });
+    document.getElementById('ndfb-closeb').addEventListener('click', closeSheet);
   }
   function openReviewSheet() {
     closeSheet();
     openBack();
     var all = activeNotes();
-    var counts = { all: all.length, open: 0, working: 0, done: 0 };
+    var counts = { all: all.length, open: 0, closed: 0 };
     for (var c = 0; c < all.length; c++) counts[statusFor(all[c].id)]++;
     var list = SHARED && reviewFilter !== 'all'
       ? all.filter(function (n) { return statusFor(n.id) === reviewFilter; })
       : all;
     var html = '<h3>' + (SHARED ? 'Comments' : 'Your notes') + ' (' + all.length + ')</h3>';
     if (SHARED) {
-      var FILTERS = [['all', 'All'], ['open', 'Open'], ['working', 'Working'], ['done', 'Done']];
+      var FILTERS = [['all', 'All'], ['open', 'Open'], ['closed', 'Closed']];
       html += '<div class="ndfb-chips">';
       for (var f = 0; f < FILTERS.length; f++) {
         html += '<button type="button" class="ndfb-chip' +
