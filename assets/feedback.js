@@ -11,7 +11,7 @@
     location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if (!HOST_OK) return;
 
-  var ENDPOINT = ''; /* Apps Script web-app /exec URL; empty = device-only mode */
+  var ENDPOINT = 'https://script.google.com/macros/s/AKfycbyc-SldvBWCHrnmGGpsa5IfmNFnhJfKk2AvztCuRg8Z5Cu3EMtsc8vdyWOG77TV0uEJ/exec';
   var SHARED = !!ENDPOINT;
 
   var LS_NOTES = 'nestling_feedback_v1';
